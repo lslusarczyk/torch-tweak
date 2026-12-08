@@ -245,11 +245,14 @@ Each new non-tensor value tunes apart, so pass a value that changes on every cal
 The backends run under `torch.no_grad`, so use `OnlineTunedModule` for inference.
 The module stays on its device and keeps its `forward`.
 All its parameters and buffers must already be on the device.
-Call `reset()` after the owner changes the weights in any way: moves them, replaces them, or patches their values in place. A backend serves the weights it was built on.
+Call `reset()` after the owner changes the weights in any way: moves them, replaces them, or patches their values in place.
+Call it also after the owner changes an attribute that `forward` reads, such as the FreeU factors of a diffusers UNet.
+A backend serves the weights and the `forward` it was built on.
 
 Each instance tunes in a private directory under `<cache dir>/<name>/`, which `reset()` and the end of the process remove.
 The selected backend is then published once to `<cache dir>/<name>/<model key>/<digest>/` and never changes there.
-The model key covers every weight value, `repr(module)`, and the library and hardware versions.
+The model key covers every weight and buffer value, the primitive and tensor attributes of every submodule, `repr(module)`, and the library and hardware versions.
+A `forward` that reads other state, such as a callable attribute or a global, needs a `name` of its own for each value of that state, since a published OpenVINO IR keeps the `forward` of the process that converted it.
 The digest covers the shapes, the device type, the strategy description and the descriptions of its candidate backends.
 A later process with the same model key and digest builds that backend without tuning.
 OpenVINO compiles the IR published there instead of converting the module again, unless a decomposition from `register_decomposition` changed that IR.

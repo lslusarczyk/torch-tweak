@@ -122,6 +122,14 @@ def test_weights_fingerprint_ignores_the_registration_order():
     assert weights_fingerprint(weight_first) == weights_fingerprint(bias_first)
 
 
+def test_weights_fingerprint_sees_a_change_of_a_buffer_outside_the_state_dict():
+    modules = [nn.Module(), nn.Module()]
+    for module, value in zip(modules, (1.0, 3.0), strict=True):
+        module.register_buffer("scale", torch.tensor(value), persistent=False)
+
+    assert weights_fingerprint(modules[0]) != weights_fingerprint(modules[1])
+
+
 def test_weights_fingerprint_names_an_empty_tensor():
     assert weights_fingerprint(_holding(torch.zeros(0))) != weights_fingerprint(nn.Module())
 

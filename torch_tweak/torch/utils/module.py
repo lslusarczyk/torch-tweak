@@ -51,9 +51,17 @@ def _values_digest(tensor: torch.Tensor) -> bytes:
     return hashlib.sha256(values.view(torch.uint8).numpy()).digest()
 
 
-def weights_fingerprint(module: nn.Module) -> str:
-    """Hashes the name, shape, dtype, and every value of every tensor in `module.state_dict()`.
+def tensor_fingerprint(tensor: torch.Tensor) -> str:
+    """Hashes the shape, dtype, and every value of `tensor`, in logical order."""
+    digest = hashlib.sha256(f"{tuple(tensor.shape)}:{tensor.dtype};".encode())
+    digest.update(_values_digest(tensor))
+    return digest.hexdigest()[:16]
 
+
+def weights_fingerprint(module: nn.Module) -> str:
+    """Hashes the name, shape, dtype, and every value of every tensor in `module.state_dict()` and every buffer.
+
+    A buffer registered with `persistent=False` is missing from `state_dict()`, and `forward` still reads it.
     The values are hashed in logical order, so the memory layout and the device do not change the fingerprint.
     The tensors are hashed in name order, so the order in which the module registered them does not change it either.
     `FINGERPRINT_THREADS` threads copy and hash the tensors, since both release the GIL.
@@ -68,7 +76,7 @@ def weights_fingerprint(module: nn.Module) -> str:
     False
     """
     digest = hashlib.sha256()
-    state = sorted(module.state_dict().items())
+    state = sorted({**dict(module.named_buffers(remove_duplicate=False)), **module.state_dict()}.items())
     with ThreadPoolExecutor(max_workers=FINGERPRINT_THREADS) as pool:
         digests = pool.map(_values_digest, (tensor for _, tensor in state))
         for (name, tensor), values_digest in zip(state, digests, strict=True):

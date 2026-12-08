@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tunes every new input shape on its first call, inside the process that serves it."""
 
+import enum
 import hashlib
 import itertools
 import json
@@ -35,7 +36,7 @@ from torch_tweak.torch.tune_strategy.default_backends import default_backends
 from torch_tweak.torch.tune_strategy.tune_strategy import TuneStrategy
 from torch_tweak.torch.utils.compile import RecompileLimitError
 from torch_tweak.torch.utils.memory import keep_process_state
-from torch_tweak.torch.utils.module import get_module_device, weights_fingerprint
+from torch_tweak.torch.utils.module import get_module_device, tensor_fingerprint, weights_fingerprint
 from torch_tweak.utils.permissions import secure_file, secure_mkdir
 
 logger = getLogger(__name__)
@@ -44,6 +45,16 @@ SELECTED_BACKEND_FILE = "selected_backend.txt"
 PRIVATE_DIR_PREFIX = "private-"
 PRIVATE_DIR_LOCK = ".lock"
 LINKED_FILE_MIN_BYTES = 1 << 20
+# `nn.Module.__init__` sets attributes for the parameters, buffers, submodules and hooks of a module.
+# `weights_fingerprint` and `repr` cover the first three, and the ids of hooks differ between processes.
+# `torch.compile` sets `_is_torch_compile` on the module it compiles, and transformers keeps the hub name or the
+# directory that the weights came from in `name_or_path`. Neither changes what `forward` computes.
+UNKEYED_ATTRIBUTES = frozenset(vars(nn.Module())) - {"training"} | {"_is_torch_compile", "name_or_path"}
+# diffusers keeps the config that `forward` reads in the `_internal_dict` attribute, and transformers in a config
+# object. The `_name_or_path` entry of both holds that directory. The diffusers `_use_default_values` is a list
+# built from a set, whose order differs between processes.
+DIFFUSERS_CONFIG = "_internal_dict"
+UNKEYED_CONFIG_ENTRIES = frozenset({"_name_or_path", "_use_default_values"})
 
 
 def borrowed_module_strategy(device: torch.device) -> HighestThroughputStrategy:
@@ -160,7 +171,10 @@ class OnlineTunedModule:
     Each instance tunes in a private directory under `<cache>/<name>`, since a backend reads its files again
     when it activates. `reset` removes that directory, and so does the end of the instance or of the process.
     The selected backend and its files are then published to `<cache>/<name>/<model>/<shapes>`.
-    `<model>` covers the weights, `repr(module)` and `tuning_environment()`.
+    `<model>` covers the weights, every buffer, the primitive and tensor attributes of every submodule,
+    `repr(module)` and `tuning_environment()`.
+    A published OpenVINO IR keeps the `forward` of the process that converted it. So a `forward` that reads other
+    state, such as a callable attribute or a global, needs a `name` of its own for each value of that state.
     `<shapes>` also covers the device type, the strategy and the descriptions of its candidate backends.
     A later process with the same model builds the published backend for those shapes and skips tuning.
     A new instance also removes the private directories of processes that ended without removing them.
@@ -169,7 +183,8 @@ class OnlineTunedModule:
 
     The module stays where it is and keeps its `forward`. Its owner can keep calling and patching it.
     Call `reset` after the owner changes the weights in any way: moves them, replaces them, or patches their
-    values in place. A backend serves the weights it was built on. OpenVINO keeps a snapshot
+    values in place. Call it also after the owner changes an attribute that `forward` reads.
+    A backend serves the weights and the `forward` it was built on. OpenVINO keeps a snapshot
     of their values, and other backends hold their addresses.
     Every parameter and buffer of `module` must already be on `device`, since the backends build on that device and
     leave the module there.
@@ -409,9 +424,79 @@ class OnlineTunedModule:
 
 
 def _model_key(module: nn.Module) -> str:
-    """Hashes the weights, the architecture, and the library and hardware versions a published backend depends on."""
-    described = json.dumps([weights_fingerprint(module), repr(module), tuning_environment()], sort_keys=True)
+    """Hashes the weights, the architecture, and the library and hardware versions a published backend depends on.
+
+    It also hashes the attributes of every submodule, since a published OpenVINO IR keeps the `forward` of the
+    process that converted it.
+    """
+    described = json.dumps(
+        [weights_fingerprint(module), _attributes(module), repr(module), tuning_environment()], sort_keys=True
+    )
     return hashlib.sha256(described.encode()).hexdigest()[:16]
+
+
+def _attributes(module: nn.Module) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Describes the primitive and tensor attributes of every submodule outside its parameters and buffers.
+
+    `enable_freeu` of a diffusers UNet sets such attributes on its up blocks, and PEFT keeps the LoRA scaling
+    of each adapter in a dict.
+    A transformers config is an object that holds such values, and describes as its class and its `vars()`.
+    Leaves out the attributes in `UNKEYED_ATTRIBUTES` and the entries in `UNKEYED_CONFIG_ENTRIES` of a config.
+    """
+    return [
+        (
+            name,
+            sorted(
+                (key, _describe_attribute(value))
+                for key, value in _keyed_vars(submodule).items()
+                if _is_attribute_value(value)
+            ),
+        )
+        for name, submodule in module.named_modules()
+    ]
+
+
+def _keyed_vars(module: nn.Module) -> dict[str, Any]:
+    keyed = {key: value for key, value in vars(module).items() if key not in UNKEYED_ATTRIBUTES}
+    if isinstance(config := keyed.get(DIFFUSERS_CONFIG), dict):
+        keyed[DIFFUSERS_CONFIG] = _config_entries(config)
+    return keyed
+
+
+def _config_entries(entries: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in entries.items() if key not in UNKEYED_CONFIG_ENTRIES}
+
+
+def _is_config_object(value: Any) -> bool:
+    """Whether `value` is an object that keeps its state in `vars()` and is not a class, a module, an enum, or a callable."""
+    return (
+        not isinstance(value, (type, nn.Module, enum.Enum))
+        and not callable(value)
+        and isinstance(getattr(value, "__dict__", None), dict)
+    )
+
+
+def _is_attribute_value(value: Any) -> bool:
+    if isinstance(value, (tuple, list)):
+        return all(_is_attribute_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(_is_attribute_value(key) and _is_attribute_value(item) for key, item in value.items())
+    if isinstance(value, (bool, int, float, str, enum.Enum, torch.dtype, torch.Tensor)) or value is None:
+        return True
+    return _is_config_object(value) and _is_attribute_value(_config_entries(vars(value)))
+
+
+def _describe_attribute(value: Any) -> str:
+    if isinstance(value, (tuple, list)):
+        return repr([type(value).__name__, *(_describe_attribute(item) for item in value)])
+    if isinstance(value, dict):
+        items = [(_describe_attribute(key), _describe_attribute(item)) for key, item in value.items()]
+        return repr([type(value).__name__, *items])
+    if isinstance(value, torch.Tensor):
+        return tensor_fingerprint(value)
+    if _is_config_object(value):
+        return repr([type(value).__qualname__, _describe_attribute(_config_entries(vars(value)))])
+    return repr(value)
 
 
 def _link_or_copy(source: str, target: str) -> None:

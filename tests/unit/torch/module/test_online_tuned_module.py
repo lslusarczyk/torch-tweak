@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for OnlineTunedModule."""
 
+import dataclasses
 import errno
 import gc
 import os
@@ -435,6 +436,18 @@ def test_tuned_shapes_are_not_tuned_again():
 
 def test_call_after_reset_with_the_same_weights_restores_without_tuning():
     strategy = sleep_strategy()
+    online = OnlineTunedModule(doubling(), "doubling", strategy=strategy)
+    online(torch.tensor([[1.0, 3.0]]))
+    online.reset()
+
+    online(torch.tensor([[1.0, 3.0]]))
+
+    assert strategy.tune_calls == 1
+
+
+def test_call_after_reset_restores_the_compiled_module_without_tuning(fresh_dynamo):
+    strategy = CountingStrategy(backends=[TorchInductorBackend(TorchInductorBackendConfig(dynamic=False))])
+    strategy.enable_find_max_batch_size(False)
     online = OnlineTunedModule(doubling(), "doubling", strategy=strategy)
     online(torch.tensor([[1.0, 3.0]]))
     online.reset()
@@ -1092,3 +1105,167 @@ def test_restore_that_converts_again_leaves_the_published_ir_alone(tmp_path, mon
     OnlineTunedModule(doubling(), "doubling", strategy=converting_strategy())(torch.tensor([[1.0, 3.0]]))
 
     assert published_ir.read_bytes() == b"published"
+
+
+class AttributeScaling(torch.nn.Module):
+    """Doubles, then multiplies by `factor`, a plain attribute that neither `state_dict` nor `repr` show."""
+
+    def __init__(self, factor: float):
+        super().__init__()
+        self.linear = doubling()
+        self.factor = factor
+
+    def forward(self, x):
+        return self.linear(x) * self.factor
+
+
+class TensorAttributeScaling(AttributeScaling):
+    """Holds `factor` as a tensor that is neither a parameter nor a buffer."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        self.factor = torch.tensor(factor)
+
+
+class DictScaling(AttributeScaling):
+    """Holds `factor` in a dict, as PEFT holds the scaling of each LoRA adapter."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        self.scaling = {"default": factor}
+
+    def forward(self, x):
+        return self.linear(x) * self.scaling["default"]
+
+
+class FirstEntryScaling(AttributeScaling):
+    """Multiplies by the first value of a dict whose order `factor` picks."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        self.scaling = {"a": 1.0, "b": 3.0} if factor == 1.0 else {"b": 3.0, "a": 1.0}
+
+    def forward(self, x):
+        return self.linear(x) * next(iter(self.scaling.values()))
+
+
+class BufferScaling(AttributeScaling):
+    """Holds `factor` in a buffer that `state_dict` leaves out."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        del self.factor
+        self.register_buffer("factor", torch.tensor(factor), persistent=False)
+
+
+class AliasedBufferScaling(AttributeScaling):
+    """Holds buffers for 1 and 3, and `factor`, a buffer outside `state_dict` that is the one for its value."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        del self.factor
+        self.register_buffer("one", torch.tensor(1.0))
+        self.register_buffer("three", torch.tensor(3.0))
+        self.register_buffer("factor", self.one if factor == 1.0 else self.three, persistent=False)
+
+
+class DiffusersConfigScaling(AttributeScaling):
+    """Reads `factor` from a diffusers config."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        del self.factor
+        self._internal_dict = {"factor": factor}
+
+    def forward(self, x):
+        return self.linear(x) * self._internal_dict["factor"]
+
+
+@dataclasses.dataclass
+class Config:
+    factor: float
+
+
+class ConfigObjectScaling(AttributeScaling):
+    """Reads `factor` from a config object, as transformers does."""
+
+    def __init__(self, factor: float):
+        super().__init__(1.0)
+        del self.factor
+        self.config = Config(factor)
+
+    def forward(self, x):
+        return self.linear(x) * self.config.factor
+
+
+def ir_reusing_strategy() -> CountingStrategy:
+    strategy = CountingStrategy(backends=[OpenVINOBackend(OpenVINOBackendConfig(offload_module=False, reuse_ir=True))])
+    strategy.enable_find_max_batch_size(False)
+    return strategy
+
+
+@pytest.mark.parametrize(
+    "scaling",
+    [
+        AttributeScaling,
+        TensorAttributeScaling,
+        DictScaling,
+        FirstEntryScaling,
+        BufferScaling,
+        AliasedBufferScaling,
+        DiffusersConfigScaling,
+        ConfigObjectScaling,
+    ],
+)
+def test_ir_published_for_another_factor_is_not_restored(scaling):
+    OnlineTunedModule(scaling(1.0), "scaling", strategy=ir_reusing_strategy())(torch.tensor([[1.0, 3.0]]))
+    later = OnlineTunedModule(scaling(3.0), "scaling", strategy=ir_reusing_strategy())
+    later(torch.tensor([[1.0, 3.0]]))
+
+    actual = later(torch.tensor([[4.0, 5.0]]))
+
+    torch.testing.assert_close(actual, torch.tensor([[24.0, 30.0]]))
+
+
+def test_ids_of_forward_hooks_do_not_stop_a_restore():
+    hook = lambda module, args, kwargs, output: None  # noqa: E731
+    first = AttributeScaling(3.0)
+    first.register_forward_hook(hook, with_kwargs=True)
+    OnlineTunedModule(first, "scaling", strategy=ir_reusing_strategy())(torch.tensor([[1.0, 3.0]]))
+    later_module = AttributeScaling(3.0)
+    later_module.register_forward_hook(hook, with_kwargs=True)
+    strategy = ir_reusing_strategy()
+    later = OnlineTunedModule(later_module, "scaling", strategy=strategy)
+    later(torch.tensor([[1.0, 3.0]]))
+
+    actual = later(torch.tensor([[4.0, 5.0]]))
+
+    assert (strategy.tune_calls, actual.tolist()) == (0, [[24.0, 30.0]])
+
+
+def test_ir_is_restored_for_a_diffusers_config_from_another_directory_in_another_order():
+    first = DiffusersConfigScaling(3.0)
+    first._internal_dict |= {"_name_or_path": "hub/unet", "_use_default_values": ["a", "b"]}
+    OnlineTunedModule(first, "scaling", strategy=ir_reusing_strategy())(torch.tensor([[1.0, 3.0]]))
+    later_module = DiffusersConfigScaling(3.0)
+    later_module._internal_dict |= {"_name_or_path": "/models/unet", "_use_default_values": ["b", "a"]}
+    strategy = ir_reusing_strategy()
+    later = OnlineTunedModule(later_module, "scaling", strategy=strategy)
+    later(torch.tensor([[1.0, 3.0]]))
+
+    actual = later(torch.tensor([[4.0, 5.0]]))
+
+    assert (strategy.tune_calls, actual.tolist()) == (0, [[24.0, 30.0]])
+
+
+def test_each_factor_restores_its_own_published_ir():
+    for factor in (1.0, 3.0):
+        tuned = OnlineTunedModule(AttributeScaling(factor), "scaling", strategy=ir_reusing_strategy())
+        tuned(torch.tensor([[1.0, 3.0]]))
+    strategy = ir_reusing_strategy()
+    later = OnlineTunedModule(AttributeScaling(3.0), "scaling", strategy=strategy)
+    later(torch.tensor([[1.0, 3.0]]))
+
+    actual = later(torch.tensor([[4.0, 5.0]]))
+
+    assert (strategy.tune_calls, actual.tolist()) == (0, [[24.0, 30.0]])
