@@ -242,7 +242,8 @@ class OnlineTunedModule:
     Inside `with untuned():`, calls do not tune their shapes. See `untuned`.
 
     With `tune_on_call=False`, the first call with new shapes runs `module`, keeps a copy of its inputs, and returns.
-    Such a call does not tune, restore, fingerprint the weights, or deactivate a backend.
+    Such a call does not tune, restore, fingerprint the weights, or deactivate a backend, except for the
+    out-of-memory retry of the module call.
     `tune_pending` restores or tunes the kept shapes later, when the caller has no request to serve.
     It does so under the inference, grad, and autocast modes and on the stream of the first call of each shape.
 
@@ -538,7 +539,7 @@ class OnlineTunedModule:
         except Exception:
             self._mark_failed(key, "Copying the inputs")
             return self._run_module(args, kwargs)
-        output, adds_to_collected_outputs = call_and_check_collected_outputs(lambda: self._module(*args, **kwargs))
+        output, adds_to_collected_outputs = call_and_check_collected_outputs(lambda: self._run_module(args, kwargs))
         if adds_to_collected_outputs:
             return self._reject_collected_outputs(key, output)
         self._pending[key] = _PendingShape(sample, inputs, SampleMetadata.from_outputs(output, strict=True), context)
@@ -560,10 +561,8 @@ class OnlineTunedModule:
             self._deactivate_all()
             sample = deepcopy(shape.sample)
             # A pending shape keeps no output, so the module gives again the output that a restored backend must
-            # match. No grad keeps the reference from holding a graph through the tuning.
-            reference_args, reference_kwargs = deepcopy(sample)
-            with torch.no_grad():
-                output = self._module(*reference_args, **reference_kwargs)
+            # match.
+            output = self._run_module_on_a_copy(sample)
             graph_spec = GraphSpec(
                 str(next(self._graph_names)), _copy_tensor_specs(shape.input_spec), shape.output_spec
             )
@@ -617,6 +616,12 @@ class OnlineTunedModule:
 
     def _run_module(self, args: tuple, kwargs: dict) -> Any:
         return self._run_alone_on_oom("Running the module", None, None, self._module, args, kwargs)
+
+    def _run_module_on_a_copy(self, sample: tuple[tuple, dict]) -> Any:
+        """Runs `module` on a copy of `sample` without grad, so the copy is released when the call returns."""
+        args, kwargs = deepcopy(sample)
+        with torch.no_grad():
+            return self._module(*args, **kwargs)
 
     def _run_alone_on_oom(
         self, step: str, key: Hashable | None, backend: Backend | None, run: Callable, args: tuple, kwargs: dict
@@ -870,9 +875,7 @@ class OnlineTunedModule:
 
     def _differs_between_calls(self, sample: tuple[tuple, dict], output: Any) -> bool:
         """Whether the module gives an output other than `output` for `sample` again."""
-        args, kwargs = deepcopy(sample)
-        with torch.no_grad():
-            again = self._module(*args, **kwargs)
+        again = self._run_module_on_a_copy(sample)
         try:
             check_outputs_match(output, again, allow_outliers=False)
         except CorrectnessMismatchError:

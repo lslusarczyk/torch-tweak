@@ -315,7 +315,7 @@ Neither limit counts the activations at the end, described below.
 `pending_shapes` tells whether there is anything to tune.
 `tune_pending()` must not run while another thread calls the module.
 
-A call with a new shape in this mode does not tune, restore a published selection, fingerprint the weights, or deactivate a backend.
+A call with a new shape in this mode does not tune, restore a published selection, fingerprint the weights, or deactivate a backend, except for the out-of-memory retry of the module call.
 `tune_pending()` does all of that, so a shape published by another process also waits for it.
 It works under the inference, grad, and autocast modes and on the stream of the first call of each shape, so the backend matches the calls that follow.
 Only the stream of the module's device is recorded. An input on another device is read on the current stream of that device.

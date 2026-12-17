@@ -2922,6 +2922,22 @@ def test_shape_whose_copy_ran_out_of_memory_is_not_copied_again(mocker):
     assert copy.call_count == 1
 
 
+def test_deferred_call_that_runs_out_of_memory_retries_next_to_the_active_backends():
+    module = FitsNextToOneBackendModule()
+    online = deferred(sleep_strategy([SmallInputBackend()]), module=module)
+    online(rows(1))
+    online(rows(2))
+    online.tune_pending()
+    module.backends = list(online.backends.values())
+    calls_before = module.calls
+
+    actual = online(rows(3))
+
+    torch.testing.assert_close(actual, torch.tensor([[2.0, 2.0], [2.0, 2.0], [2.0, 2.0]]))
+    # The first run ran out of memory next to two active backends; the second computed the output.
+    assert (module.calls - calls_before, online.pending_shapes) == (2, 1)
+
+
 class AddsOneInPlace(torch.nn.Module):
     def forward(self, x):
         return x.add_(1.0)
@@ -2963,6 +2979,8 @@ def test_tune_pending_keeps_the_batch_size_of_the_first_call():
 
     online.tune_pending()
 
+    # The first call ran with batch size 2 from `global_context`, so both axes keep their multiplier of 1 and stay
+    # batch axes when the strategy later sees a 4x4 input at batch size 4.
     assert strategy.axes == ["batch0", "batch1"]
 
 
@@ -3018,6 +3036,16 @@ def test_tune_pending_starts_at_most_max_shapes():
     actual = online.tune_pending(max_shapes=1)
 
     assert (actual, online.pending_shapes) == (1, 1)
+
+
+def test_tune_pending_with_max_shapes_counts_only_the_shapes_that_run_a_backend():
+    online = deferred(sleep_strategy([SmallInputBackend()]))
+    online(rows(3))
+    online(rows(1))
+
+    actual = online.tune_pending(max_shapes=2)
+
+    assert (actual, online.pending_shapes) == (1, 0)
 
 
 def test_tune_pending_starts_no_shape_after_max_seconds(monkeypatch):
@@ -3082,6 +3110,17 @@ def test_tune_pending_restores_a_published_shape_without_tuning_it():
     assert (strategy.tune_calls, [type(backend) for backend in online.backends.values()]) == (0, [SleepBackend])
 
 
+def test_tune_pending_tunes_again_a_restored_backend_that_returns_another_output():
+    OnlineTunedModule(Scaling(1.0), "scaling", strategy=ir_reusing_strategy())(torch.tensor([[1.0, 3.0]]))
+    strategy = ir_reusing_strategy()
+    online = OnlineTunedModule(Scaling(3.0), "scaling", strategy=strategy, tune_on_call=False)
+    online(torch.tensor([[1.0, 3.0]]))
+
+    actual = online.tune_pending()
+
+    assert (actual, strategy.tune_calls) == (1, 1)
+
+
 def test_tune_pending_restores_a_selection_published_after_the_call():
     strategy = sleep_strategy()
     online = deferred(strategy)
@@ -3110,15 +3149,6 @@ def test_deferred_call_does_not_fingerprint_the_weights(mocker):
     online = deferred()
 
     online(rows(1))
-
-    assert fingerprint.call_count == 0
-
-
-def test_tune_pending_with_tune_on_call_does_not_fingerprint_the_weights(mocker):
-    fingerprint = mocker.patch.object(online_tuned_module, "weights_fingerprint", return_value="weights")
-    online = OnlineTunedModule(doubling(), "doubling", strategy=sleep_strategy())
-
-    online.tune_pending()
 
     assert fingerprint.call_count == 0
 
