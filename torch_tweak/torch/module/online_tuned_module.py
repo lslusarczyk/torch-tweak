@@ -1043,6 +1043,7 @@ class OnlineTunedModule:
         try:
             return run(*args, **kwargs)
         except torch.OutOfMemoryError as error:
+            self._raise_if_device_failed(key, error)
             others = [other for active, other in self._active.items() if active != key]
             if not others:
                 raise
@@ -1168,9 +1169,10 @@ class OnlineTunedModule:
                 raise_if_device_failed(error)
                 logger.warning("Deactivating the backend failed for %s", self._name, exc_info=True)
 
-    def _raise_if_device_failed(self, key: Hashable, error: BaseException) -> None:
+    def _raise_if_device_failed(self, key: Hashable | None, error: BaseException) -> None:
         if is_device_failure(error):
-            self._failed.add(key)
+            if key is not None:
+                self._failed.add(key)
             raise_if_device_failed(error)
 
     def _drop_and_raise_if_device_failed(self, key: Hashable, error: Exception) -> None:

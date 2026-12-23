@@ -2832,6 +2832,30 @@ def test_inference_out_of_memory_alone_reaches_the_caller():
     assert one.inferences == 1
 
 
+class InfersOnTheDeviceNextToOtherShapesBackend(InfersOnlyAloneBackend):
+    def _infer(self, *args, **kwargs):
+        if any(neighbor.is_active for neighbor in self.neighbors):
+            self.inferences += 1
+            raise torch.OutOfMemoryError(LEVEL_ZERO_OUT_OF_DEVICE_MEMORY)
+        return super()._infer(*args, **kwargs)
+
+
+def test_device_failure_in_an_inference_out_of_memory_reaches_the_caller():
+    strategy = sleep_strategy([InfersOnTheDeviceNextToOtherShapesBackend()])
+    online = OnlineTunedModule(doubling(), "doubling", strategy=strategy)
+    online(rows(1))
+    online(rows(2))
+    one, two = online.backends.values()
+    one.neighbors = [two]
+    one.inferences = 0
+
+    with pytest.raises(DeviceFailedError, match="UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY"):
+        online(rows(1))
+
+    assert one.inferences == 1
+    assert two.is_active is True
+
+
 def test_inference_next_to_one_that_fails_to_deactivate_is_not_run_again():
     online = crowded_inference()
     one, two = online.backends.values()
@@ -2917,6 +2941,31 @@ def test_module_call_that_passes_alone_names_the_limit_to_lower(caplog):
     online(rows(3))
 
     assert "Running the module failed next to 2 active backends" in caplog.text
+
+
+class FailsOnTheDeviceWhenCrowdedModule(FitsNextToOneBackendModule):
+    def forward(self, x):
+        self.calls += 1
+        if sum(backend.is_active for backend in self.backends) > 1:
+            raise torch.OutOfMemoryError(LEVEL_ZERO_OUT_OF_DEVICE_MEMORY)
+        return self.linear(x)
+
+
+def test_device_failure_in_a_module_out_of_memory_reaches_the_caller():
+    module = FailsOnTheDeviceWhenCrowdedModule()
+    online = OnlineTunedModule(module, "doubling", strategy=sleep_strategy([SmallInputBackend()]))
+    online(rows(3))
+    online(rows(1))
+    online(rows(2))
+    online(rows(1))
+    module.backends = list(online.backends.values())
+    calls_before = module.calls
+
+    with pytest.raises(DeviceFailedError, match="UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY"):
+        online(rows(3))
+
+    assert module.calls - calls_before == 1
+    assert all(backend.is_active for backend in module.backends)
 
 
 class OptionFitsOnlyAloneModule(torch.nn.Module):
