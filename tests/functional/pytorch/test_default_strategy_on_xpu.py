@@ -6,8 +6,11 @@ import torch
 
 from tests.utilities.helpers import requires_xpu
 from torch_tweak.torch.module.tunable_module import TunableModule
+from torch_tweak.torch.task.correctness import check_outputs_match, tolerance
 
 XPU = torch.device("xpu")
+# OpenVINO on a GPU computes a float32 model in float16, and the default strategy accepts it when it is fastest.
+FLOAT16_TOLERANCE = tolerance(torch.float16)
 
 
 def mlp() -> torch.nn.Module:
@@ -31,7 +34,7 @@ def test_default_strategy_matches_eager_on_a_static_shape_module():
 
     module.tune(device=XPU)
 
-    torch.testing.assert_close(module(sample), eager, rtol=1e-4, atol=1e-5)
+    check_outputs_match(eager, module(sample), tolerance_floor=FLOAT16_TOLERANCE)
 
 
 @pytest.mark.functional
@@ -48,4 +51,4 @@ def test_an_earlier_graph_matches_eager_after_a_later_graph_is_tuned():
 
     module.tune(device=XPU)
 
-    torch.testing.assert_close(module(first), eager_first, rtol=1e-4, atol=1e-5)
+    check_outputs_match(eager_first, module(first), tolerance_floor=FLOAT16_TOLERANCE)
