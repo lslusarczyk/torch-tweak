@@ -796,12 +796,20 @@ class OnlineTunedModule:
         )
         self._warned_unkeyed.add(error_kind)
 
+    def _raise_if_hash_failed_on_device(self, key: Hashable | None) -> None:
+        try:
+            hash(key)
+        except Exception as error:
+            raise_if_device_failed(error)
+
     def _call(self, args: tuple, kwargs: dict) -> Any:
+        key: Hashable | None = None
         try:
             inputs = SampleMetadata.from_inputs(args, kwargs, strict=True)
             key = _shapes_key(inputs)
             backend = self._backends.get(key)
         except TypeError as error:
+            self._raise_if_hash_failed_on_device(key)
             raise_if_device_failed(error)
             self._warn_unkeyed(error)
             if not self._untuned_depth and self._weights_changed():
