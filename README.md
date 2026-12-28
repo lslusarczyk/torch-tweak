@@ -16,7 +16,7 @@ NOTE: This file has been modified by Intel Corporation.
 [![Docs Deploy](https://github.com/intel/torch-tweak/actions/workflows/deploy_docs.yml/badge.svg?branch=main)](https://github.com/intel/torch-tweak/actions/workflows/deploy_docs.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/intel/torch-tweak/badge)](https://securityscorecards.dev/viewer/?uri=github.com/intel/torch-tweak)
 [![Coverage](https://gist.githubusercontent.com/bb-ur/cfa745c6e219d84dec39841a981daea7/raw/tt_coverage_badge.svg)](https://github.com/intel/torch-tweak/actions/workflows/ci.yml?query=branch%3Amain)
-[![Performance](https://img.shields.io/badge/Performance-0.5.1-blue.svg)](PERFORMANCE.md)
+[![Performance](https://img.shields.io/badge/Performance-0.6.0-blue.svg)](PERFORMANCE.md)
 
 **Torch Tweak** is an inference toolkit designed for tuning and deploying Deep Learning models with a focus on Intel XPU (GPU) accelerators.
 
@@ -36,8 +36,8 @@ The toolkit tunes PyTorch models and pipelines through one Python API. Five back
 The guides under [`docs/learn/`](docs/learn/overview.md) are the maintained documentation.
 This page is the landing summary. The same file is the PyPI long description.
 
-**Performance**: on 23 vision, text, speech, and image generation cases, the backends that Torch Tweak 0.5.1 selects
-run models 1.48x faster than eager PyTorch on an Intel Arc Pro B70 and 1.63x faster on an Intel Arc B580, up to 8.5x.
+**Performance**: on 23 vision, text, speech, and image generation cases, the backends that Torch Tweak 0.6.0 selects
+run models 1.49x faster than eager PyTorch on an Intel Arc Pro B70 and 1.60x faster on an Intel Arc B580, up to 6.4x.
 The means are geometric, over the cases it tunes.
 See [PERFORMANCE.md](PERFORMANCE.md) for every model, every backend, and the commands to reproduce.
 

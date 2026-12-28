@@ -132,6 +132,11 @@ def failure(entry: dict[str, Any]) -> str | None:
     return "wrong output" if entry["error"].startswith("CorrectnessMismatchError") else "failed"
 
 
+def one_line(text: str) -> str:
+    """Collapse whitespace so a multi-line error fits in a table cell."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def selected_counts(modules: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for module in modules:
@@ -402,7 +407,7 @@ def environment_table(runs: dict[str, list[Run]]) -> str:
 def failures_tables(runs: dict[str, list[Run]]) -> str:
     """The cases that failed, and the backend errors over all cases, counted by tuned module."""
     failed_cases = [
-        [f"[{run.case['name']}](#{run.case['name']})", gpu, f"`{run.record.get('error', '')[:160]}`"]
+        [f"[{run.case['name']}](#{run.case['name']})", gpu, f"`{one_line(run.record.get('error', ''))[:160]}`"]
         for gpu, gpu_runs in runs.items()
         for run in gpu_runs
         if not run.result
@@ -418,7 +423,7 @@ def failures_tables(runs: dict[str, list[Run]]) -> str:
                     message = (
                         "output differs from eager beyond the tolerance" if kind == "wrong output" else entry["error"]
                     )
-                    message = re.sub(r"\d+", "N", message.split("(log file")[0].strip())[:120]
+                    message = re.sub(r"\d+", "N", one_line(message.split("(log file")[0]))[:120]
                     row = errors.setdefault((BACKENDS.get(key, key), message), {"modules": 0, "cases": set()})
                     row["modules"] += 1
                     row["cases"].add(f"{run.case['name']} ({gpu})")
@@ -462,7 +467,7 @@ def _failures(modules: list[dict[str, Any]]) -> list[str]:
             if kind == "wrong output":
                 message = ""
             elif kind:
-                message = entry["error"].split("(log file")[0].strip()[:200]
+                message = one_line(entry["error"].split("(log file")[0])[:200]
             else:
                 continue
             failed.setdefault((BACKENDS.get(key, key), message), []).append(module["module"])
@@ -499,7 +504,7 @@ def details(runs: dict[str, list[Run]]) -> str:
             if run.case["tweak_kwargs"] != case["tweak_kwargs"]:
                 lines += [f"`tweak` arguments on this GPU: `{run.case['tweak_kwargs']}`.", ""]
             if not run.result:
-                lines.append(f"The case failed: `{run.record.get('error', '')[:300]}`")
+                lines.append(f"The case failed: `{one_line(run.record.get('error', ''))[:300]}`")
                 continue
             result = run.result
             lines.append(

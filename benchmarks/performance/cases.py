@@ -146,8 +146,6 @@ def _diffusion(resolution: int, steps: int) -> Callable[[Case], tuple[Any, Any, 
     return build
 
 
-_PIPELINE_SEARCH = {"max_depth": 3}
-
 CASES = [
     Case("resnet50-b1", "Image classification", "resnet50.a1_in1k", "224x224", torch.bfloat16, 1, _timm(224)),
     Case("resnet50-b32", "Image classification", "resnet50.a1_in1k", "224x224", torch.bfloat16, 32, _timm(224)),
@@ -277,7 +275,6 @@ CASES = [
         torch.float16,
         1,
         _diffusion(512, 20),
-        _PIPELINE_SEARCH,
     ),
     Case(
         "sd15-768",
@@ -287,7 +284,6 @@ CASES = [
         torch.float16,
         1,
         _diffusion(768, 20),
-        _PIPELINE_SEARCH,
     ),
     Case(
         "sdxl-1024",
@@ -297,7 +293,6 @@ CASES = [
         torch.float16,
         1,
         _diffusion(1024, 20),
-        _PIPELINE_SEARCH,
     ),
 ]
 
