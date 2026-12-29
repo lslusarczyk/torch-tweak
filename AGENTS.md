@@ -31,6 +31,10 @@ Builds, tests, and demos follow `.agents/rules/local-env.md`.
 
 When the user asks for a group review, follow `.agents/skills/group-review/SKILL.md`.
 
+## Performance report
+
+When running performance benchmarks or updating `PERFORMANCE.md`, follow `.agents/skills/performance-report/SKILL.md`.
+
 ## Language models
 
 Language models are a niche use of Torch Tweak.

@@ -4,6 +4,9 @@
 
 Generated content goes between `<!-- BEGIN name -->` and `<!-- END name -->` markers.
 Text outside the markers is kept.
+
+An optional `notes.json` in the results directory maps a case name to a GPU label and a
+Markdown string or list of paragraphs. The text is added to the details of that case run.
 """
 
 import argparse
@@ -32,6 +35,7 @@ COLORS = ["#0068B5", "#E69F00", "#009E73", "#CC79A7", "#56B4E9"]
 CUT_GAIN_COLOR = "#009E73"
 FAILED_COLOR = "#D9D9D9"
 CASE_ORDER = {case.name: index for index, case in enumerate(CASES)}
+Notes = dict[str, dict[str, str | list[str]]]
 MAX_MODULE_ROWS = 15
 MAX_FAILURE_EXAMPLES = 3
 FAILURE_MARKS = {"failed": "fail", "wrong output": "wrong"}
@@ -166,6 +170,35 @@ def load(results: Path) -> dict[str, list[Run]]:
     return dict(sorted(runs.items(), key=lambda item: -item[1][0].record["environment"]["gpu_memory_gib"]))
 
 
+def load_notes(path: Path) -> Notes:
+    """Load optional per-run notes: case name -> GPU label -> Markdown text or list of paragraphs."""
+    if not path.exists():
+        return {}
+    notes = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(notes, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return notes
+
+
+def notes_for(notes: Notes, case_name: str, gpu: str) -> list[str]:
+    """Markdown paragraphs for one case run."""
+    value = notes.get(case_name, {}).get(gpu)
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list) or any(not isinstance(paragraph, str) for paragraph in value):
+        raise ValueError(f"Notes for {case_name!r} on {gpu!r} must be a string or a list of strings")
+    return value
+
+
+def note_lines(notes: Notes, case_name: str, gpu: str) -> list[str]:
+    blocks = notes_for(notes, case_name, gpu)
+    if not blocks:
+        return []
+    return ["", "**Notes**", "", "\n\n".join(blocks)]
+
+
 def case_names(runs: dict[str, list[Run]]) -> list[str]:
     names = {run.case["name"] for gpu_runs in runs.values() for run in gpu_runs}
     return sorted(names, key=lambda name: CASE_ORDER.get(name, len(CASE_ORDER)))
@@ -176,8 +209,8 @@ def find(runs: dict[str, list[Run]], gpu: str, name: str) -> Run | None:
 
 
 def _save(fig: Any, output: Path, **kwargs: Any) -> None:
-    """Save `fig` as SVG without the trailing spaces that matplotlib writes."""
-    fig.savefig(output, **kwargs)
+    """Save `fig` as SVG without the trailing spaces and timestamp that matplotlib writes."""
+    fig.savefig(output, metadata={"Date": None}, **kwargs)
     plt.close(fig)
     lines = output.read_text(encoding="utf-8").splitlines()
     output.write_text("\n".join(line.rstrip() for line in lines) + "\n", encoding="utf-8")
@@ -484,7 +517,8 @@ def _failures(modules: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def details(runs: dict[str, list[Run]]) -> str:
+def details(runs: dict[str, list[Run]], notes: Notes | None = None) -> str:
+    notes = notes or {}
     sections = []
     for name in case_names(runs):
         first = next(r for g in runs if (r := find(runs, g, name)))
@@ -505,6 +539,7 @@ def details(runs: dict[str, list[Run]]) -> str:
                 lines += [f"`tweak` arguments on this GPU: `{run.case['tweak_kwargs']}`.", ""]
             if not run.result:
                 lines.append(f"The case failed: `{one_line(run.record.get('error', ''))[:300]}`")
+                lines += note_lines(notes, name, gpu)
                 continue
             result = run.result
             lines.append(
@@ -512,6 +547,7 @@ def details(runs: dict[str, list[Run]]) -> str:
                 f"speedup {run.speedup:.2f}x, selected depth {result['best_depth']}, "
                 f"tuning took {run.record.get('tweak_time_s', 0) / 60:.1f} min."
             )
+            lines += note_lines(notes, name, gpu)
             depth_rows = []
             for depth in result["depths"]:
                 speed = result["baseline_s"] / depth["latency_s"] if depth["latency_s"] else None
@@ -570,13 +606,14 @@ def main() -> None:
     figure_backends(runs, figures / "backends.svg")
     figure_depths(runs, figures / "depths.svg")
 
+    notes = load_notes(args.results / "notes.json")
     text = args.report.read_text(encoding="utf-8")
     for name, content in {
         "summary": summary_table(runs),
         "wins": wins_table(runs),
         "failures": failures_tables(runs),
         "environment": environment_table(runs),
-        "details": details(runs),
+        "details": details(runs, notes),
     }.items():
         text = replace_block(text, name, content)
     args.report.write_text(text, encoding="utf-8")

@@ -800,6 +800,10 @@ Depth estimation. `depth-anything/Depth-Anything-V2-Small-hf`, 518x518, batch si
 
 Eager 4.25 ms, tuned 3.36 ms, speedup 1.27x, selected depth 1, tuning took 1.9 min.
 
+**Notes**
+
+Depth 0 runs the whole model in Inductor at 3.47 ms (1.23x). Depth 1 reaches 3.36 ms (1.27x) by running the backbone in XPU graph capture (2.54 ms vs 2.74 ms in Inductor), the neck in Inductor (0.93 ms), and the head in Inductor (0.31 ms). The 0.04x cut gain is small and within run-to-run variation.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 3.47 | 1.23x |  |
@@ -948,6 +952,10 @@ Text encoder. `bert-base-uncased`, 512 tokens, batch size 8, bfloat16.
 
 Eager 9.62 ms, tuned 8.80 ms, speedup 1.09x, selected depth 1, tuning took 1.2 min.
 
+**Notes**
+
+Depth 0 stays in eager PyTorch (9.87 ms, 0.97x of the baseline), because no whole-model backend beats eager. Depth 1 reaches 8.80 ms (1.09x) by running the encoder in OpenVINO (8.42 ms vs 9.51 ms in eager), embeddings in Inductor (0.097 ms), and the pooler in XPU graph capture (0.063 ms). The 0.09x cut gain comes from choosing a different backend for each part.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 9.87 | 0.97x |  |
@@ -974,6 +982,10 @@ Backend failures during tuning, at any depth:
 **Arc B580**
 
 Eager 13.32 ms, tuned 12.21 ms, speedup 1.09x, selected depth 1, tuning took 1.4 min.
+
+**Notes**
+
+Depth 0 stays in eager PyTorch (13.38 ms, 1.00x), because no whole-model backend beats eager. Depth 1 reaches 12.21 ms (1.09x) by running the encoder in OpenVINO (11.72 ms vs 13.00 ms in eager), embeddings in Inductor (0.123 ms), and the pooler in XPU graph capture (0.067 ms). The 0.09x cut gain comes from choosing a different backend for each part.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
@@ -1060,6 +1072,10 @@ Text embedding. `intfloat/e5-large-v2`, 512 tokens, batch size 8, bfloat16.
 
 Eager 28.33 ms, tuned 25.93 ms, speedup 1.09x, selected depth 1, tuning took 2.1 min.
 
+**Notes**
+
+Depth 0 stays in eager PyTorch (28.52 ms, 0.99x), because Inductor gives an output that differs from eager beyond the bfloat16 tolerance on the whole model. Depth 1 reaches 25.93 ms (1.09x) by running the encoder in OpenVINO (25.42 ms vs 27.98 ms in eager), embeddings in Inductor (0.087 ms), and the pooler in eager (0.059 ms). The 0.09x cut gain comes from running parts of the model in backends that are rejected or slower on the whole model.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 28.52 | 0.99x |  |
@@ -1087,6 +1103,10 @@ Backend failures during tuning, at any depth:
 **Arc B580**
 
 Eager 41.58 ms, tuned 38.09 ms, speedup 1.09x, selected depth 1, tuning took 2.5 min.
+
+**Notes**
+
+Depth 0 stays in eager PyTorch (41.77 ms, 1.00x), because Inductor gives an output that differs from eager beyond the bfloat16 tolerance on the whole model. Depth 1 reaches 38.09 ms (1.09x) by running the encoder in OpenVINO (37.46 ms vs 41.31 ms in eager), embeddings in Inductor (0.123 ms), and the pooler in eager (0.067 ms). The 0.09x cut gain comes from running parts of the model in backends that are rejected or slower on the whole model.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
@@ -1119,6 +1139,10 @@ Protein language model. `facebook/esm2_t30_150M_UR50D`, 256 residues, batch size
 **Arc Pro B70**
 
 Eager 19.79 ms, tuned 10.08 ms, speedup 1.96x, selected depth 2, tuning took 2.8 min.
+
+**Notes**
+
+Depth 0 runs the whole model in Inductor at 12.36 ms (1.60x), depth 1 reaches 10.42 ms (1.90x), and depth 2 reaches 10.08 ms (1.96x). The first jump is the same whole-model compile effect as in the 1024-residue case: Transformers materializes a 4D bidirectional attention mask while tracing, so SDPA takes the slower masked path instead of the fast no-mask path. Depth 1 compiles the encoder separately and mixes OpenVINO (encoder), Inductor (embeddings), and eager PyTorch (rotary embeddings and pooler). Depth 2 adds 0.06x by running 30 encoder layers in Inductor and leaving the small modules in eager; the many cut boundaries keep that additional gain small.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
@@ -1155,6 +1179,10 @@ Throughput of every backend relative to eager, from the profiling of the tune st
 
 Eager 28.32 ms, tuned 12.15 ms, speedup 2.33x, selected depth 1, tuning took 3.2 min.
 
+**Notes**
+
+Depth 0 runs the whole model in Inductor at 14.04 ms (2.02x), and depth 1 reaches 12.15 ms (2.33x) with the encoder in OpenVINO, embeddings and rotary embeddings in Inductor, and the pooler in XPU graph capture. The jump is the same whole-model compile effect as in the 1024-residue case: Transformers materializes a 4D bidirectional mask while tracing, so the compiled whole model cannot use the fast no-mask SDPA path. Compiling the encoder separately avoids that path, and per-part backend selection adds the rest. Depth 2 is slower (18.74 ms, 1.51x) because the per-layer boundaries and mixed backends cost more than they save.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 14.03 | 2.02x |  |
@@ -1183,6 +1211,12 @@ Protein language model. `facebook/esm2_t30_150M_UR50D`, 1024 residues, batch siz
 
 Eager 22.11 ms, tuned 13.28 ms, speedup 1.66x, selected depth 1, tuning took 2.7 min.
 
+**Notes**
+
+Most of the 0.65x cut gain is real. Depth 0 runs the whole `EsmModel` in Inductor at 21.74 ms (1.02x). Depth 1 reaches 13.28 ms (1.66x) with the encoder in OpenVINO, embeddings and rotary embeddings in Inductor, and the pooler in eager PyTorch.
+
+The compile scope changes how Transformers builds the attention mask. `create_bidirectional_mask` skips the mask in eager when no token is padded, but its XPU helper `_can_skip_bidirectional_mask_xpu` returns False while a tensor is being traced. Compiling the whole model therefore materializes a `(2, 1, 1024, 1024)` bfloat16 mask and passes it to `_scaled_dot_product_fused_attention_overrideable`, which cannot use the fast no-mask path. In a profile of this case, the SDPA kernel took about 379 us per layer in the whole-model graph vs about 127 us in the encoder-only graph; across 30 layers that is about 7.6 ms, matching most of the gap. The encoder tuned on its own sees `attention_mask=None` and avoids that path. The mix of backends adds the rest of the gain.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 21.74 | 1.02x |  |
@@ -1206,6 +1240,12 @@ Throughput of every backend relative to eager, from the profiling of the tune st
 **Arc B580**
 
 Eager 31.96 ms, tuned 15.44 ms, speedup 2.07x, selected depth 1, tuning took 3.2 min.
+
+**Notes**
+
+Depth 0 runs the whole `EsmModel` in Inductor at 21.64 ms (1.48x). Depth 1 reaches 15.44 ms (2.07x) with the encoder in OpenVINO, embeddings and rotary embeddings in Inductor, and the pooler in XPU graph capture. The 0.59x cut gain is real.
+
+As in the B70 run, compiling the whole model makes Transformers materialize the 4D bidirectional attention mask because its XPU skip check returns False while tracing. The compiled whole model then takes the slower masked SDPA path, while the separately compiled encoder sees `attention_mask=None` and uses the fast no-mask path. Per-module backend selection accounts for the rest of the gain.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
@@ -1235,6 +1275,10 @@ Speech recognition. `facebook/wav2vec2-base-960h`, 5 s audio, batch size 1, bflo
 
 Eager 3.05 ms, tuned 2.27 ms, speedup 1.34x, selected depth 1, tuning took 0.8 min.
 
+**Notes**
+
+The table reports 2.93 ms at depth 0 (1.04x) and 2.27 ms at depth 1 (1.34x), which gives a 0.30x cut gain. Most of that gain is a timing artifact, not a real effect of cutting. `tweak` measures depth 0 immediately after Torch Inductor compilation with only 5 warmup calls. On the B70 the first calls of that measurement took about 3.3 to 3.5 ms while the GPU clocks were still ramping; by the tenth call they had dropped to about 2.17 ms, so the median stayed near 2.9 ms. A warm `torch.compile` of the whole model takes about 2.1 to 2.4 ms, close to depth 1's 2.27 ms. Treat the real cut gain here as near zero; the 0.30x bar is inflated by the cold depth-0 measurement.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 2.93 | 1.04x |  |
@@ -1261,6 +1305,10 @@ Backend failures during tuning, at any depth:
 **Arc B580**
 
 Eager 4.36 ms, tuned 3.41 ms, speedup 1.28x, selected depth 1, tuning took 1.0 min.
+
+**Notes**
+
+Depth 0 is 3.45 ms (1.26x), depth 1 is 3.41 ms (1.28x), and depth 2 is 3.35 ms (1.30x). Depth 2 is slightly faster than depth 1 but within the 3% tie tolerance, so `tweak` keeps the shallower depth 1. The 0.02x cut gain is below run-to-run variation.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
@@ -1293,6 +1341,10 @@ Speech recognition. `facebook/wav2vec2-base-960h`, 20 s audio, batch size 1, bfl
 
 Eager 7.00 ms, tuned 6.03 ms, speedup 1.16x, selected depth 2, tuning took 0.9 min.
 
+**Notes**
+
+Depth 0 is 6.61 ms (1.06x), depth 1 is 6.52 ms (1.07x), and depth 2 is 6.03 ms (1.16x). Depth 1 compiles `.wav2vec2` as one module in Inductor (6.43 ms). Depth 2 splits it into the encoder in Inductor (3.68 ms), the feature extractor in OpenVINO (2.13 ms vs 2.93 ms in eager and 2.78 ms in Inductor), and the feature projection in XPU graph capture (0.09 ms). Choosing a backend per part gives the 0.10x cut gain.
+
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
 | 0 | 1 | 6.61 | 1.06x |  |
@@ -1321,6 +1373,10 @@ Backend failures during tuning, at any depth:
 **Arc B580**
 
 Eager 9.18 ms, tuned 7.22 ms, speedup 1.27x, selected depth 2, tuning took 1.0 min.
+
+**Notes**
+
+Depth 0 is 9.03 ms (1.02x), depth 1 is 9.06 ms (1.01x), and depth 2 is 7.22 ms (1.27x). Depth 1 runs `.wav2vec2` as one XPU graph (9.01 ms). Depth 2 cuts it into the encoder in Inductor (4.57 ms vs 5.12 ms in XPU graph capture), the feature extractor in OpenVINO (2.26 ms vs 3.99 ms in eager), and the feature projection in XPU graph capture (0.10 ms). The 0.25x cut gain is real: no single backend runs the whole base model as fast as the sum of these parts.
 
 | Depth | Modules | Latency (ms) | Speedup | Status |
 |---|---|---|---|---|
